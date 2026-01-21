@@ -23,6 +23,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -34,17 +40,23 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 
+import java.nio.CharBuffer; // NUOVO
+import java.nio.charset.CoderResult; // NUOVO
+
 /**
- * Servizio che orchestra la trasformazione da CSV/JSON sorgente verso l'UrbanDataset.
- * Carica le proprietà, costruisce periodi e valori a partire dai mapping di configurazione,
- * e delega la normalizzazione temporale al TimeNormalizationService per garantire offset UD coerenti.
+ * Servizio che orchestra la trasformazione da CSV/JSON sorgente verso
+ * l'UrbanDataset.
+ * Carica le proprietà, costruisce periodi e valori a partire dai mapping di
+ * configurazione,
+ * e delega la normalizzazione temporale al TimeNormalizationService per
+ * garantire offset UD coerenti.
  */
 @SuppressWarnings("unused")
 @Slf4j
 @Service
 public class TransformerService {
 
-    private  static final String COMPLETED_PATH = "/completed/";
+    private static final String COMPLETED_PATH = "/completed/";
     public static final String FORMAT = "format";
     public static final String LATITUDE = "latitude";
     public static final String HEIGHT = "height";
@@ -65,8 +77,10 @@ public class TransformerService {
     @Autowired
     private TimeNormalizationService timeNormalizationService;
 
-    // Maximum number of rows allowed in a single UrbanDataset. When greater than zero, the
-    // conversion will produce multiple UD files if the values list exceeds this threshold.
+    // Maximum number of rows allowed in a single UrbanDataset. When greater than
+    // zero, the
+    // conversion will produce multiple UD files if the values list exceeds this
+    // threshold.
     @Value("${ud.maxRowsPerUd:0}")
     private int maxRowsPerUd;
 
@@ -79,7 +93,8 @@ public class TransformerService {
         log.debug("Transformer Service: Transformer -> {}", extractionDto);
 
         List<String> filesRetrieved = FileUtils.getFilesNameFromPath(extractionDto.getSourceFilesPath());
-        log.debug("Transformer Service: files retrieved from {} -> {}", extractionDto.getSourceFilesPath(), filesRetrieved);
+        log.debug("Transformer Service: files retrieved from {} -> {}", extractionDto.getSourceFilesPath(),
+                filesRetrieved);
 
         RequestResultDto result = RequestResultDto.builder().build();
 
@@ -90,10 +105,16 @@ public class TransformerService {
             for (String fileName : filesRetrieved) {
                 String inputFilePath = extractionDto.getSourceFilesPath() + '/' + fileName;
 
+                if (!isValidUTF8(inputFilePath)) {
+                    log.error("SKIPPING FILE: '{}' ignored because it is not encoded in UTF-8.", fileName);
+                    continue; // Salta questo file e passa alla prossima iterazione del ciclo
+                }
+
                 log.debug("Transformer Service: start conversion for file {}", inputFilePath);
                 ResultUrbanDataset resultUrbanDataset = convertCsvToUrbanDataset(extractionDto, inputFilePath);
                 try {
-                    writeJsonFile(resultUrbanDataset, extractionDto, inputFilePath, fileName); // write json result into file
+                    writeJsonFile(resultUrbanDataset, extractionDto, inputFilePath, fileName); // write json result into
+                                                                                               // file
                     log.debug("Transformer Service: conversion completed for file {}", fileName);
                 } catch (IOException e) {
                     log.error("Error during write json results");
@@ -109,7 +130,8 @@ public class TransformerService {
     }
 
     /**
-     * Method to execute csv conversions from extraction data retrieved by extractionName
+     * Method to execute csv conversions from extraction data retrieved by
+     * extractionName
      *
      * @param extractionName name of extraction
      *
@@ -132,12 +154,12 @@ public class TransformerService {
     /**
      * Method to execute extraction from file upload
      *
-     * @param file to convert
+     * @param file           to convert
      * @param extractionName extraction name
      * @return urban data set
      */
     public ResultUrbanDataset executeConversionFromUpload(MultipartFile file, String extractionName) {
-        if (file.isEmpty()){
+        if (file.isEmpty()) {
             return ResultUrbanDataset.builder().build();
         }
 
@@ -166,6 +188,17 @@ public class TransformerService {
 
             Files.write(tempFile, fileBytes);
 
+            if (!isValidUTF8(tempFile.toString())) {
+                try {
+                    Files.deleteIfExists(tempFile); // Pulizia: non lasciamo file spazzatura
+                } catch (IOException e) {
+                    log.warn("Could not delete invalid temp file: {}", tempFile);
+                }
+                // Blocchiamo il processo lanciando un'eccezione che arriverà al frontend/utente
+                throw new RuntimeException("Errore bloccante: Il file caricato non è codificato in UTF-8 valido.");
+            }
+            // --- FINE INTEGRAZIONE --
+
             resultUrbanDataset = convertCsvToUrbanDataset(extractionDto.get(), tempFile.toString());
 
         } catch (IOException e) {
@@ -173,21 +206,22 @@ public class TransformerService {
             throw new RuntimeException(e);
         }
 
-        FileUtils.cleanFilesCompleted(tempFolderPath); //remove temporary file used.
+        FileUtils.cleanFilesCompleted(tempFolderPath); // remove temporary file used.
 
         return resultUrbanDataset;
 
     }
 
-    //Csv Transform Engine
+    // Csv Transform Engine
     private ResultUrbanDataset convertCsvToUrbanDataset(ExtractionDto extractionDto, String inputFilePath) {
         objectMapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
 
-        PropertyDto propertyDto = retrievePropertyFromFilter(extractionDto); //retrieve found property
+        PropertyDto propertyDto = retrievePropertyFromFilter(extractionDto); // retrieve found property
         if (propertyDto == null) {
             throw new IllegalStateException("Property not found for name " + extractionDto.getPropertyName());
         }
-        log.debug("Transformer Service: property '{}' loaded (mappings: {})", propertyDto.getName(), propertyDto.getMappings() != null ? propertyDto.getMappings().keySet() : "none");
+        log.debug("Transformer Service: property '{}' loaded (mappings: {})", propertyDto.getName(),
+                propertyDto.getMappings() != null ? propertyDto.getMappings().keySet() : "none");
 
         ResultUrbanDataset resultUrbanDataset = null; // define a new Result Urban Dataset
         int sliceMinutes = resolveSliceMinutes(propertyDto);
@@ -219,16 +253,20 @@ public class TransformerService {
         try {
             // retrieve single values data of UD
             List<ResultValueDto> values = retrieveValueFromCsv(extractionDto, propertyDto, inputFilePath);
-            log.debug("Transformer Service: retrieved {} rows from {}", values != null ? values.size() : 0, inputFilePath);
-            // Normalize period timestamps according to the target UD UTC offset and configured time zone handling
+            log.debug("Transformer Service: retrieved {} rows from {}", values != null ? values.size() : 0,
+                    inputFilePath);
+            // Normalize period timestamps according to the target UD UTC offset and
+            // configured time zone handling
             String udUtcStr = extractionDto.getUdUtc();
             boolean handleDst = extractionDto.getHandle() != null && extractionDto.getHandle();
             List<String> timestampKeys = sliceMinutes > 0 ? List.of("start_ts") : List.of("start_ts", "end_ts");
             if (udUtcStr != null && !udUtcStr.isBlank()) {
                 int originalSize = values != null ? values.size() : 0;
                 boolean allowSingleOverlap = extractionDto.getFasce() != null && extractionDto.getFasce();
-                values = timeNormalizationService.normalizePeriods(values, extractionDto.getTimeZone(), udUtcStr, handleDst, timestampKeys, allowSingleOverlap);
-                log.debug("Transformer Service: periods normalized (kept {} of {})", values != null ? values.size() : 0, originalSize);
+                values = timeNormalizationService.normalizePeriods(values, extractionDto.getTimeZone(), udUtcStr,
+                        handleDst, timestampKeys, allowSingleOverlap);
+                log.debug("Transformer Service: periods normalized (kept {} of {})", values != null ? values.size() : 0,
+                        originalSize);
             }
             if (sliceMinutes > 0 && !Boolean.TRUE.equals(extractionDto.getFasce())) {
                 enforceSliceDurationAfterNormalization(values, sliceMinutes);
@@ -238,7 +276,8 @@ public class TransformerService {
             }
             applyEndExclusiveFormatting(values);
             urbanDataset.setValues(ValuesDto.builder().line(values).build());
-            log.debug("Transformer Service: building urban dataset with {} values", values != null ? values.size() : null);
+            log.debug("Transformer Service: building urban dataset with {} values",
+                    values != null ? values.size() : null);
             resultUrbanDataset = ResultUrbanDataset.builder().urbanDataset(urbanDataset).build();
             log.debug("Transformer Service: urban dataset ready");
         } catch (IOException | CsvValidationException e) {
@@ -250,15 +289,18 @@ public class TransformerService {
     }
 
     // From this method, we can retrieve data from CSV file
-    private List<ResultValueDto> retrieveValueFromCsv(ExtractionDto retrievePropertyFilterDto, PropertyDto propertyDto, String inputFilePath) throws IOException, CsvValidationException {
+    private List<ResultValueDto> retrieveValueFromCsv(ExtractionDto retrievePropertyFilterDto, PropertyDto propertyDto,
+            String inputFilePath) throws IOException, CsvValidationException {
 
         List<ResultValueDto> values = new ArrayList<>(); // initialize result values
 
         char separator = resolveSeparator(retrievePropertyFilterDto);
-        try (FileReader fileReader = new FileReader(inputFilePath);
-             CSVReader reader = new CSVReaderBuilder(fileReader)
-                     .withCSVParser(new CSVParserBuilder().withSeparator(separator).build())
-                     .build()) {
+        // --- CODICE NUOVO (DA INSERIRE) ---
+        try (InputStreamReader fileReader = new InputStreamReader(new FileInputStream(inputFilePath),
+                StandardCharsets.UTF_8);
+                CSVReader reader = new CSVReaderBuilder(fileReader)
+                        .withCSVParser(new CSVParserBuilder().withSeparator(separator).build())
+                        .build()) {
 
             String[] line;
 
@@ -277,7 +319,8 @@ public class TransformerService {
                 return values;
             }
 
-            convertedHeaderFromMappings(originalHeader, propertyDto.getMappings(), finalHeaderToLine); //done converted header
+            convertedHeaderFromMappings(originalHeader, propertyDto.getMappings(), finalHeaderToLine); // done converted
+                                                                                                       // header
             List<ValueDto> dictionary = propertyDto.getMappings().values().stream().toList();
 
             SpecificationDto specificationDto;
@@ -288,10 +331,11 @@ public class TransformerService {
                 throw new IOException(e);
             }
 
-            List<String> propertiesWithoutSubs = new ArrayList<>(specificationDto.getProperties().getPropertyDefinition().stream()
-                    .filter(prp -> prp.getSubProperties() == null)
-                    .map(PropertiesDto::getPropertyName)
-                    .toList());
+            List<String> propertiesWithoutSubs = new ArrayList<>(
+                    specificationDto.getProperties().getPropertyDefinition().stream()
+                            .filter(prp -> prp.getSubProperties() == null)
+                            .map(PropertiesDto::getPropertyName)
+                            .toList());
 
             List<String> subProperties = specificationDto.getProperties().getPropertyDefinition().stream()
                     .filter(prp -> prp.getSubProperties() != null)
@@ -312,7 +356,8 @@ public class TransformerService {
             int dateColumn = -1;
             Object dateConfig = configurations.get("date");
             if (dateConfig != null) {
-                List<Integer> dateColumns = retrieveColumnsNumberForHeader(List.of(dateConfig.toString()), originalHeader);
+                List<Integer> dateColumns = retrieveColumnsNumberForHeader(List.of(dateConfig.toString()),
+                        originalHeader);
                 if (!dateColumns.isEmpty()) {
                     dateColumn = dateColumns.getFirst();
                 } else {
@@ -355,7 +400,8 @@ public class TransformerService {
                     List<String[]> dayLines = entry.getValue();
                     int totalForDate = rowCountByDate.getOrDefault(entry.getKey(), dayLines.size());
                     if (totalForDate > 2) {
-                        log.warn("Found more than two rows for date {} in slot mode: keeping first two, discarding {}", entry.getKey(), totalForDate - 2);
+                        log.warn("Found more than two rows for date {} in slot mode: keeping first two, discarding {}",
+                                entry.getKey(), totalForDate - 2);
                     }
                     String[] firstLine = dayLines.get(0);
                     String[] secondLine = dayLines.size() > 1 ? dayLines.get(1) : null;
@@ -396,11 +442,13 @@ public class TransformerService {
                         for (int i = 0; i < columnsPeriods.size(); i++) {
                             int periodIdx = columnsPeriods.get(i);
                             if (periodIdx < 0 || periodIdx >= line.length) {
-                                log.warn("Skipping period column {} because line has only {} columns", periodIdx, line.length);
+                                log.warn("Skipping period column {} because line has only {} columns", periodIdx,
+                                        line.length);
                                 continue;
                             }
                             if (dateColumn >= line.length) {
-                                log.warn("Skipping line because date column {} missing (line has {})", dateColumn, line.length);
+                                log.warn("Skipping line because date column {} missing (line has {})", dateColumn,
+                                        line.length);
                                 continue;
                             }
                             if (line[dateColumn] == null || line[dateColumn].isBlank()) {
@@ -411,7 +459,8 @@ public class TransformerService {
 
                             String periodHeader = originalHeader[periodIdx];
                             String periodValue = line[periodIdx];
-                            period = TimeUtils.getStartAndEndTimeFromString(line[dateColumn], periodHeader, periodValue, slice);
+                            period = TimeUtils.getStartAndEndTimeFromString(line[dateColumn], periodHeader, periodValue,
+                                    slice);
 
                             if (!period.isEmpty()) {
                                 resultValueDto.setPeriod(period);
@@ -422,7 +471,8 @@ public class TransformerService {
                                 columnDataPeriod = retrieveColumnDataFromPeriod(periods.get(i), originalHeader);
                             }
 
-                            resultValueDto.setProperty(processPropertiesValue(line, columnDataPeriod, propertiesWithoutSubs, dictionary, finalHeaderToLine, nullsFieldMap));
+                            resultValueDto.setProperty(processPropertiesValue(line, columnDataPeriod,
+                                    propertiesWithoutSubs, dictionary, finalHeaderToLine, nullsFieldMap));
 
                             if (elaborateCoordinates(subProperties)) {
                                 resultValueDto.setCoordinates(getCoordinatesFromLine(finalHeaderToLine, line));
@@ -433,9 +483,12 @@ public class TransformerService {
                     } else {
                         ResultValueDto resultValueDto = ResultValueDto.builder().id(id).build();
 
-                        List<Integer> columnsToRead = retrieveColumnsNumberForHeader(propertiesWithoutSubs, originalHeader);
+                        List<Integer> columnsToRead = retrieveColumnsNumberForHeader(propertiesWithoutSubs,
+                                originalHeader);
 
-                        resultValueDto.setProperty(processPropertiesValue(line, columnsToRead.isEmpty() ? -1 : columnsToRead.getFirst(), propertiesWithoutSubs, dictionary, finalHeaderToLine, nullsFieldMap));
+                        resultValueDto.setProperty(
+                                processPropertiesValue(line, columnsToRead.isEmpty() ? -1 : columnsToRead.getFirst(),
+                                        propertiesWithoutSubs, dictionary, finalHeaderToLine, nullsFieldMap));
 
                         if (elaborateCoordinates(subProperties)) {
                             resultValueDto.setCoordinates(getCoordinatesFromLine(finalHeaderToLine, line));
@@ -454,18 +507,18 @@ public class TransformerService {
      * Genera un record a partire da una riga slot e da un indice colonna specifico.
      */
     private int appendSlotRecord(String[] sourceLine,
-                                 String dateValue,
-                                 String periodHeader,
-                                 int columnIndex,
-                                 int slice,
-                                 List<String> propertiesWithoutSubs,
-                                 List<ValueDto> dictionary,
-                                 HashMap<String, LinkedList<Integer>> finalHeaderToLine,
-                                 Map<String, String> nullsFieldMap,
-                                 List<ResultValueDto> values,
-                                 PropertyDto propertyDto,
-                                 List<String> subProperties,
-                                 int id) {
+            String dateValue,
+            String periodHeader,
+            int columnIndex,
+            int slice,
+            List<String> propertiesWithoutSubs,
+            List<ValueDto> dictionary,
+            HashMap<String, LinkedList<Integer>> finalHeaderToLine,
+            Map<String, String> nullsFieldMap,
+            List<ResultValueDto> values,
+            PropertyDto propertyDto,
+            List<String> subProperties,
+            int id) {
         if (sourceLine == null) {
             return id;
         }
@@ -476,12 +529,14 @@ public class TransformerService {
         String[] lineCopy = Arrays.copyOf(sourceLine, Math.max(sourceLine.length, columnIndex + 1));
         ResultValueDto resultValueDto = ResultValueDto.builder().id(id).build();
 
-        HashMap<String, Object> period = TimeUtils.getStartAndEndTimeFromString(dateValue, periodHeader, lineCopy[columnIndex], slice);
+        HashMap<String, Object> period = TimeUtils.getStartAndEndTimeFromString(dateValue, periodHeader,
+                lineCopy[columnIndex], slice);
         if (!period.isEmpty()) {
             resultValueDto.setPeriod(period);
         }
 
-        resultValueDto.setProperty(processPropertiesValue(lineCopy, columnIndex, propertiesWithoutSubs, dictionary, finalHeaderToLine, nullsFieldMap));
+        resultValueDto.setProperty(processPropertiesValue(lineCopy, columnIndex, propertiesWithoutSubs, dictionary,
+                finalHeaderToLine, nullsFieldMap));
 
         if (elaborateCoordinates(subProperties)) {
             resultValueDto.setCoordinates(getCoordinatesFromLine(finalHeaderToLine, lineCopy));
@@ -504,7 +559,8 @@ public class TransformerService {
     }
 
     /**
-     * Rileva se lo slot cade in una finestra di overlap DST per la timeZone indicata.
+     * Rileva se lo slot cade in una finestra di overlap DST per la timeZone
+     * indicata.
      */
     private boolean isOverlapSlot(String dateStr, String periodHeader, String timeZone, int slice) {
         if (timeZone == null || timeZone.isBlank() || dateStr == null || dateStr.isBlank() || periodHeader == null) {
@@ -534,20 +590,30 @@ public class TransformerService {
     private CoordinatesDto getCoordinatesFromLine(HashMap<String, LinkedList<Integer>> headerToLine, String[] line) {
         CoordinatesDto coordinatesDto = CoordinatesDto.builder()
                 .format(headerToLine.containsKey(FORMAT) ? line[headerToLine.get(FORMAT).getFirst()] : "WGS84-DD")
-                .height(headerToLine.containsKey(HEIGHT) ? Double.parseDouble(line[headerToLine.get(HEIGHT).getFirst()]) : 0D)
-                .longitude(headerToLine.containsKey(LONGITUDE) ? Double.parseDouble(line[headerToLine.get(LONGITUDE).getFirst()]) : 0D)
-                .latitude(headerToLine.containsKey(LATITUDE) ? Double.parseDouble(line[headerToLine.get(LATITUDE).getFirst()]) : 0D)
+                .height(headerToLine.containsKey(HEIGHT) ? Double.parseDouble(line[headerToLine.get(HEIGHT).getFirst()])
+                        : 0D)
+                .longitude(headerToLine.containsKey(LONGITUDE)
+                        ? Double.parseDouble(line[headerToLine.get(LONGITUDE).getFirst()])
+                        : 0D)
+                .latitude(headerToLine.containsKey(LATITUDE)
+                        ? Double.parseDouble(line[headerToLine.get(LATITUDE).getFirst()])
+                        : 0D)
                 .build();
 
         return coordinatesDto;
     }
 
-    private int writeResultValueDto(PropertyDto propertyDto, ResultValueDto resultValueDto, List<ResultValueDto> values, int id) {
-        //TODO: Write coordinates only if there are into mappings
-        /*if (propertyDto.getContext().containsKey("coordinates")) {
-            CoordinatesDto coordinatesDto = objectMapper.readValue(objectMapper.writeValueAsString(propertyDto.getContext().get("coordinates")), CoordinatesDto.class);
-            resultValueDto.setCoordinates(coordinatesDto);
-        }*/
+    private int writeResultValueDto(PropertyDto propertyDto, ResultValueDto resultValueDto, List<ResultValueDto> values,
+            int id) {
+        // TODO: Write coordinates only if there are into mappings
+        /*
+         * if (propertyDto.getContext().containsKey("coordinates")) {
+         * CoordinatesDto coordinatesDto =
+         * objectMapper.readValue(objectMapper.writeValueAsString(propertyDto.getContext
+         * ().get("coordinates")), CoordinatesDto.class);
+         * resultValueDto.setCoordinates(coordinatesDto);
+         * }
+         */
 
         values.add(resultValueDto);
 
@@ -578,7 +644,8 @@ public class TransformerService {
             LocalDateTime end = start.plusMinutes(slotMinutes);
             v.getPeriod().put("end_ts", end.toString());
         }
-        values.sort(Comparator.comparing(v -> parseLdt(v.getPeriod() != null ? Objects.toString(v.getPeriod().get("start_ts"), null) : null),
+        values.sort(Comparator.comparing(
+                v -> parseLdt(v.getPeriod() != null ? Objects.toString(v.getPeriod().get("start_ts"), null) : null),
                 Comparator.nullsLast(Comparator.naturalOrder())));
         int newId = 1;
         for (ResultValueDto v : values) {
@@ -588,7 +655,8 @@ public class TransformerService {
     }
 
     /**
-     * Deduce la durata dello slot cercando la minima differenza positiva tra start ed end.
+     * Deduce la durata dello slot cercando la minima differenza positiva tra start
+     * ed end.
      * Se non disponibile, default 15 minuti.
      */
     private long inferSlotMinutes(List<ResultValueDto> values) {
@@ -628,15 +696,17 @@ public class TransformerService {
     }
 
     private List<PropertyValueDto> processPropertiesValue(String[] originalLine, int columnToRead,
-                    List<String> propertiesWithoutSubs, List<ValueDto> dictionary, HashMap<String, LinkedList<Integer>> finalHeaderToLine,
-                    Map<String, String> nullsField) {
+            List<String> propertiesWithoutSubs, List<ValueDto> dictionary,
+            HashMap<String, LinkedList<Integer>> finalHeaderToLine,
+            Map<String, String> nullsField) {
         List<PropertyValueDto> propertiesValue = new ArrayList<>();
 
         HashMap<String, String> line = getLineFromOriginalLine(originalLine, finalHeaderToLine, dictionary);
 
         if (columnToRead >= 0) {
             if (columnToRead >= originalLine.length) {
-                log.warn("Skipping value for column index {} because line has only {} columns", columnToRead, originalLine.length);
+                log.warn("Skipping value for column index {} because line has only {} columns", columnToRead,
+                        originalLine.length);
             } else {
                 String headerName = getKeyByValue(columnToRead, finalHeaderToLine);
                 String raw = originalLine[columnToRead];
@@ -648,13 +718,15 @@ public class TransformerService {
 
                 propertiesWithoutSubs.forEach(property -> {
                     if (!property.equalsIgnoreCase(headerName)) {
-                        MappingUtils.addValueToPropertyList(property, finalHeaderToLine, columnToRead, line, propertiesValue, dictionary);
+                        MappingUtils.addValueToPropertyList(property, finalHeaderToLine, columnToRead, line,
+                                propertiesValue, dictionary);
                     }
                 });
             }
         } else {
             propertiesWithoutSubs.forEach(property -> {
-                MappingUtils.addValueToPropertyList(property, finalHeaderToLine, columnToRead, line, propertiesValue, dictionary);
+                MappingUtils.addValueToPropertyList(property, finalHeaderToLine, columnToRead, line, propertiesValue,
+                        dictionary);
             });
         }
 
@@ -677,8 +749,9 @@ public class TransformerService {
 
     }
 
-    private HashMap<String, String> getLineFromOriginalLine(String[] originalLine, HashMap<String, LinkedList<Integer>> finalHeaderToLine,
-                                             List<ValueDto> dictionary) {
+    private HashMap<String, String> getLineFromOriginalLine(String[] originalLine,
+            HashMap<String, LinkedList<Integer>> finalHeaderToLine,
+            List<ValueDto> dictionary) {
 
         HashMap<String, String> resultMap = new HashMap<>();
 
@@ -700,7 +773,8 @@ public class TransformerService {
         finalHeaderToLine.forEach((key, item) -> {
             item.forEach(value -> {
                 if (value >= originalLine.length) {
-                    log.warn("Skipping column '{}' at index {} because line has only {} columns", key, value, originalLine.length);
+                    log.warn("Skipping column '{}' at index {} because line has only {} columns", key, value,
+                            originalLine.length);
                     return;
                 }
                 String rawValue = originalLine[value];
@@ -818,19 +892,19 @@ public class TransformerService {
     private char resolveSeparator(ExtractionDto extractionDto) {
         char separator = extractionDto.getSeparator();
         if (separator == 0) {
-            log.warn("Separator not configured for extraction {}, defaulting to ','", extractionDto.getExtractionName());
+            log.warn("Separator not configured for extraction {}, defaulting to ','",
+                    extractionDto.getExtractionName());
             return ',';
         }
         return separator;
     }
 
-
-
-
-
-    private void writeJsonFile(ResultUrbanDataset urbanDataset, ExtractionDto extractionDto, String inputFilePath, String fileName) throws IOException {
+    private void writeJsonFile(ResultUrbanDataset urbanDataset, ExtractionDto extractionDto, String inputFilePath,
+            String fileName) throws IOException {
         // Determine the UTC offset for the target UD. Fallback to UTC if none provided.
-        String udOffsetStr = extractionDto.getUdUtc() != null && !extractionDto.getUdUtc().isBlank() ? extractionDto.getUdUtc() : "0";
+        String udOffsetStr = extractionDto.getUdUtc() != null && !extractionDto.getUdUtc().isBlank()
+                ? extractionDto.getUdUtc()
+                : "0";
         ZoneOffset udOffset = TimeUtils.parseUtcOffset(udOffsetStr);
 
         // Build timestamps for context (ISO) and file names (safe).
@@ -844,7 +918,8 @@ public class TransformerService {
             // Override the time zone with the extraction config if present
             if (extractionDto.getUdUtc() != null && !extractionDto.getUdUtc().isBlank()) {
                 String label = TimeUtils.formatUtcOffsetLabel(extractionDto.getUdUtc());
-                urbanDataset.getUrbanDataset().getContext().setTimeZone(label != null ? label : extractionDto.getUdUtc());
+                urbanDataset.getUrbanDataset().getContext()
+                        .setTimeZone(label != null ? label : extractionDto.getUdUtc());
             }
             urbanDataset.getUrbanDataset().getContext().setTimestamp(contextTimestamp);
         }
@@ -852,15 +927,15 @@ public class TransformerService {
         // Determine the safe resourceId from the context producer id
         String resourceId = "unknown-resource";
         if (urbanDataset != null
-            && urbanDataset.getUrbanDataset() != null
-            && urbanDataset.getUrbanDataset().getContext() != null
-            && urbanDataset.getUrbanDataset().getContext().getProducer() != null
-            && urbanDataset.getUrbanDataset().getContext().getProducer().getId() != null) {
-                resourceId = urbanDataset.getUrbanDataset().getContext().getProducer().getId();
+                && urbanDataset.getUrbanDataset() != null
+                && urbanDataset.getUrbanDataset().getContext() != null
+                && urbanDataset.getUrbanDataset().getContext().getProducer() != null
+                && urbanDataset.getUrbanDataset().getContext().getProducer().getId() != null) {
+            resourceId = urbanDataset.getUrbanDataset().getContext().getProducer().getId();
         }
         String safeResourceId = (resourceId == null || resourceId.isBlank())
-            ? "unknown-resource"
-            : resourceId.replaceAll("[\\\\/:*?\"<>|]", "-").trim();
+                ? "unknown-resource"
+                : resourceId.replaceAll("[\\\\/:*?\"<>|]", "-").trim();
 
         // Retrieve all lines
         List<ResultValueDto> lines = new ArrayList<>();
@@ -885,7 +960,8 @@ public class TransformerService {
             } else {
                 endIndex = totalLines;
             }
-            // Build a new UrbanDatasetDto using the same specification and context but sliced values
+            // Build a new UrbanDatasetDto using the same specification and context but
+            // sliced values
             UrbanDatasetDto partUd = new UrbanDatasetDto();
             partUd.setSpecification(urbanDataset.getUrbanDataset().getSpecification());
             partUd.setContext(urbanDataset.getUrbanDataset().getContext());
@@ -922,31 +998,27 @@ public class TransformerService {
         log.debug("Transformer Service: completed processing for {}", fileName);
     }
 
-
-    private void convertedHeaderFromMappings(String[] originalHeader, HashMap<String, ValueDto> dictionary, HashMap<String, LinkedList<Integer>> finalHeaderToLine) {
+    private void convertedHeaderFromMappings(String[] originalHeader, HashMap<String, ValueDto> dictionary,
+            HashMap<String, LinkedList<Integer>> finalHeaderToLine) {
 
         for (int i = 0; i < originalHeader.length; i++) {
             if (dictionary.containsKey(originalHeader[i])) {
 
                 addIndexToFinalHeader(finalHeaderToLine, dictionary.get(originalHeader[i]).getName(), i);
 
-                if (dictionary.get(originalHeader[i]).getNameForNegative() != null){
+                if (dictionary.get(originalHeader[i]).getNameForNegative() != null) {
                     LinkedList<Integer> listIndex = new LinkedList<>();
                     listIndex.add(i);
                     finalHeaderToLine.put(dictionary.get(originalHeader[i]).getNameForNegative(), listIndex);
                 }
-                    
+
             }
         }
 
     }
 
-
-
-
-    
     private void addIndexToFinalHeader(HashMap<String, LinkedList<Integer>> finalHeader, String key, int index) {
-    
+
         if (finalHeader.containsKey(key)) {
             finalHeader.get(key).add(index);
         } else {
@@ -963,8 +1035,8 @@ public class TransformerService {
         if (columns == null)
             return result;
 
-        for(String string : columns) {
-            for (int j=0; j < header.length; j++) {
+        for (String string : columns) {
+            for (int j = 0; j < header.length; j++) {
                 if (string.equalsIgnoreCase(header[j])) {
                     result.add(j);
                 }
@@ -977,13 +1049,81 @@ public class TransformerService {
 
     private int retrieveColumnDataFromPeriod(String column, String[] header) {
 
-        for (int i=0; i<header.length; i++) {
+        for (int i = 0; i < header.length; i++) {
             if (header[i].equalsIgnoreCase(column)) {
                 return i;
             }
         }
 
         return -1;
+    }
+
+    
+
+    /**
+     * Verifica se un file è codificato in UTF-8 valido.
+     * Utilizza un CharsetDecoder stateful per gestire correttamente caratteri
+     * multibyte
+     * che potrebbero essere spezzati tra un buffer e l'altro.
+     */
+
+    
+    private boolean isValidUTF8(String filePath) {
+        Path path = Paths.get(filePath);
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+
+        // Configurazione rigorosa: segnala errore su input malformato o caratteri non
+        // mappabili
+        decoder.onMalformedInput(CodingErrorAction.REPORT);
+        decoder.onUnmappableCharacter(CodingErrorAction.REPORT);
+
+        try (FileChannel channel = FileChannel.open(path)) {
+            ByteBuffer buffer = ByteBuffer.allocate(8192); // Buffer di input (byte grezzi dal file)
+            CharBuffer charBuffer = CharBuffer.allocate(8192); // Buffer di output (necessario per il metodo decode)
+
+            while (channel.read(buffer) != -1) {
+                buffer.flip(); // Prepara il buffer per la lettura da parte del decoder
+
+                // decodifica il chunk corrente. 'false' indica che l'input non è finito.
+                CoderResult result = decoder.decode(buffer, charBuffer, false);
+
+                if (result.isError()) {
+                    log.error("Validation Error: Invalid UTF-8 sequence detected in file {}", filePath);
+                    return false;
+                }
+
+                // Svuotiamo il buffer di output (i caratteri decodificati non ci servono, ci
+                // serve solo la validazione)
+                charBuffer.clear();
+
+                // IMPORTANTE: compact() sposta i byte non ancora processati (es. metà
+                // carattere)
+                // all'inizio del buffer, così verranno completati con la prossima lettura.
+                buffer.compact();
+            }
+
+            // Passaggio finale: indichiamo che l'input è terminato (true)
+            buffer.flip();
+            CoderResult result = decoder.decode(buffer, charBuffer, true);
+
+            if (result.isError()) {
+                log.error("Validation Error: Invalid UTF-8 sequence detected at the end of file {}", filePath);
+                return false;
+            }
+
+            // Flush finale per assicurarsi che lo stato interno del decoder sia pulito
+            CoderResult flushResult = decoder.flush(charBuffer);
+            if (flushResult.isError()) {
+                log.error("Validation Error: Error during decoder flush for file {}", filePath);
+                return false;
+            }
+
+            return true;
+
+        } catch (IOException e) {
+            log.error("IO Error checking encoding for file {}: {}", filePath, e.getMessage());
+            return false;
+        }
     }
 
 }
