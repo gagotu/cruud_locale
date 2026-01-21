@@ -19,6 +19,12 @@ public class RabbitPublisher {
     @Value("${spring.rabbitmq.queues.clean_csv}")
     private String clean_csv_queue;
 
+    @Value("${spring.rabbitmq.queues.convert_uds}")
+    private String convert_uds_queue;
+
+    @Value("${spring.rabbitmq.queues.clean_uds}")
+    private String clean_uds_queue;
+
     @Autowired
     private RabbitTemplate rabbitTemplate;
 
@@ -26,11 +32,13 @@ public class RabbitPublisher {
     @Scheduled(fixedDelayString = "${spring.rabbitmq.auto_convert}")
     public void publishMessageConvert() {
         rabbitTemplate.convertAndSend(convert_csv_queue, "Publish convert event...");
+        rabbitTemplate.convertAndSend(convert_uds_queue, "Publish convert uds event...");
     }
 
     @Scheduled(fixedDelayString = "${spring.rabbitmq.auto_clean}")
     public void publishMessageClean() {
         rabbitTemplate.convertAndSend(clean_csv_queue, "Publish clean event...");
+        rabbitTemplate.convertAndSend(clean_uds_queue, "Publish clean uds event...");
     }
 
 }

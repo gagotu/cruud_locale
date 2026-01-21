@@ -571,3 +571,6 @@ Caused by: java.net.SocketTimeoutException: Read timed out
 2026-01-09T15:58:31.667+01:00 DEBUG 22128 --- [cruud] [org.springframework.amqp.rabbit.RabbitListenerEndpointContainer#0-1] c.e.nest.cruud.handler.RabbitHandler     : Message convert received. Publish convert event...
 2026-01-09T15:58:31.671+01:00 DEBUG 22128 --- [cruud] [org.springframework.amqp.rabbit.RabbitListenerEndpointContainer#0-1] c.e.nest.cruud.handler.RabbitHandler     : Start convert from csv
 2026-01-09T15:58:31.671+01:00 DEBUG 22128 --- [cruud] [org.springframework.amqp.rabbit.RabbitListenerEndpointContainer#0-1] c.e.n.cruud.service.ExtractionService    : Extraction Service: getAll
+2026-01-09T16:58:31.686+01:00 DEBUG 22128 --- [cruud] [org.springframework.amqp.rabbit.RabbitListenerEndpointContainer#0-1] c.e.nest.cruud.handler.RabbitHandler     : Message convert received. Publish convert event...
+2026-01-09T16:58:31.690+01:00 DEBUG 22128 --- [cruud] [org.springframework.amqp.rabbit.RabbitListenerEndpointContainer#0-1] c.e.nest.cruud.handler.RabbitHandler     : Start convert from csv
+2026-01-09T16:58:31.690+01:00 DEBUG 22128 --- [cruud] [org.springframework.amqp.rabbit.RabbitListenerEndpointContainer#0-1] c.e.n.cruud.service.ExtractionService    : Extraction Service: getAll

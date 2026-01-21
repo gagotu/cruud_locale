@@ -27,6 +27,8 @@ spring:
     queues:
       convert_csv: convert_csv
       clean_csv: clean_csv
+      convert_uds: convert_uds
+      clean_uds: clean_uds
 
 # === LOGGING ATTIVO ===
 logging:

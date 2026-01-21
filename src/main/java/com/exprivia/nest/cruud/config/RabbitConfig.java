@@ -18,6 +18,12 @@ public class RabbitConfig {
     @Value("${spring.rabbitmq.queues.clean_csv}")
     private String clean_csv_queue;
 
+    @Value("${spring.rabbitmq.queues.convert_uds}")
+    private String convert_uds_queue;
+
+    @Value("${spring.rabbitmq.queues.clean_uds}")
+    private String clean_uds_queue;
+
     /**
      * Coda per le richieste di conversione CSV→UD.
      */
@@ -32,6 +38,22 @@ public class RabbitConfig {
     @Bean
     public Queue createQueueCleanCsv() {
         return new Queue(clean_csv_queue, true);
+    }
+
+    /**
+     * Coda per le richieste di conversione UDS->CSV.
+     */
+    @Bean
+    public Queue createQueueConvertUds() {
+        return new Queue(convert_uds_queue, true);
+    }
+
+    /**
+     * Coda per le richieste di pulizia UDS.
+     */
+    @Bean
+    public Queue createQueueCleanUds() {
+        return new Queue(clean_uds_queue, true);
     }
 
 }

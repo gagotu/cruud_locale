@@ -3,7 +3,6 @@ package com.exprivia.nest.cruud.utils;
 import com.exprivia.nest.cruud.dto.ExtractionDto;
 import com.exprivia.nest.cruud.dto.sourcedataset.ValueDto;
 import com.exprivia.nest.cruud.dto.urbandataset.context.ContextDto;
-import com.exprivia.nest.cruud.dto.urbandataset.specification.IdDto;
 import com.exprivia.nest.cruud.dto.urbandataset.specification.SpecificationDto;
 import com.exprivia.nest.cruud.dto.urbandataset.values.PropertyValueDto;
 import com.exprivia.nest.cruud.utils.TimeUtils;
@@ -29,25 +28,6 @@ public final class MappingUtils {
      * @param extractionDto parametrized
      */
     public static void updateSpecificationAndContext(SpecificationDto specificationDto, ContextDto contextDto, ExtractionDto extractionDto) {
-        if (extractionDto.getProducerID() != null) {
-            specificationDto.setId(
-                    IdDto.builder()
-                            .value(extractionDto.getProducerID())
-                            .schemeID(specificationDto.getId().getSchemeID())
-                            .build()
-            );
-        } else if (specificationDto != null) {
-            String[] pathSplitted = extractionDto.getSourceFilesPath().split("\\\\|/");
-
-            specificationDto.setId(
-                    IdDto.builder()
-                            .value(pathSplitted[pathSplitted.length - 1])
-                            .schemeID(specificationDto.getId().getSchemeID())
-                            .build()
-            );
-        }
-
-
         if (extractionDto.getCoordinates() != null) {
             contextDto.setCoordinates(extractionDto.getCoordinates());
         }
